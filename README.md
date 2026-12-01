@@ -40,6 +40,8 @@ npm run dev
 
 财务列表及项目交易明细查询可运行 `node scripts/ensure-finance-indexes.mjs` 创建所需的 MongoDB 索引；脚本会检查已有同键索引，可重复执行。
 
+项目列表查询可运行 `node scripts/ensure-project-indexes.mjs` 创建索引；脚本会检查已有同键索引，可重复执行。
+
 ## 发布
 
 仓库提供 GitHub Actions 的 CI 和人工确认的生产发布工作流。部署不会保存任何生产密钥在仓库中，服务器准备、GitHub Environment 和 Secrets 配置见 [docs/deployment-github-actions.md](docs/deployment-github-actions.md)。在服务器准备完成并设置好 Secrets 前，`Deploy production` 不会真正执行部署。

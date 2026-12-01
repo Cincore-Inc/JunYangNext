@@ -47,19 +47,24 @@ export async function GET(request: NextRequest) {
     };
     const client = await getMongo();
     const projects = client.db("junyang-projects").collection("projects");
-    const [total, docs, statuses] = await Promise.all([
-      projects.countDocuments(filter, { maxTimeMS: 10000 }),
-      projects.find(filter, { projection: { name: 1, projectNumber: 1, projectStatus: 1, bidStatus: 1, bidders: 1, projectType: 1, winner: 1, bidMethod: 1, bidStartTime: 1, projectStart: 1, projectEnd: 1, bidderCompanies: 1, notes: 1, todo: 1, updatedAt: 1, lastEditedBy: 1 } }).sort(sort).skip((page - 1) * size).limit(size).maxTimeMS(10000).toArray(),
-      projects.distinct("projectStatus", { deletedAt: null }, { maxTimeMS: 10000 }),
-    ]);
-    const ids = docs.map((p) => String(p._id));
-    const finance = client.db("junyang-finance");
-    const sums = financeDenied ? [[], []] : await Promise.all(["receipts", "invoices"].map((name) => finance.collection(name).aggregate([
-      { $match: { "project.value": { $in: ids } } },
+    const docsPromise = projects.find(filter, { projection: { name: 1, projectNumber: 1, projectStatus: 1, bidStatus: 1, bidders: 1, projectType: 1, winner: 1, bidMethod: 1, bidStartTime: 1, projectStart: 1, projectEnd: 1, bidderCompanies: 1, notes: 1, todo: 1, updatedAt: 1, lastEditedBy: 1 } }).sort(sort).skip((page - 1) * size).limit(size).maxTimeMS(10000).toArray();
+    const statusesPromise = projects.distinct("projectStatus", {}, { maxTimeMS: 10000 }).then(async (values) => {
+      const statuses = values.filter((value): value is string => typeof value === "string" && value.length > 0);
+      const active = await Promise.all(statuses.map((projectStatus) => projects.findOne({ projectStatus, deletedAt: null }, { projection: { _id: 1 }, maxTimeMS: 10000 })));
+      return statuses.filter((_, index) => active[index]).sort();
+    });
+    const sumsPromise = docsPromise.then((docs) => financeDenied ? [[], []] : Promise.all(["receipts", "invoices"].map((name) => client.db("junyang-finance").collection(name).aggregate([
+      { $match: { "project.value": { $in: docs.map((p) => String(p._id)) } } },
       { $group: { _id: "$project.value", count: { $sum: 1 }, amount: { $sum: "$amount" }, amountWithoutTax: { $sum: "$amountWithoutTax" } } },
-    ], { maxTimeMS: 10000 }).toArray()));
+    ], { maxTimeMS: 10000 }).toArray())));
+    const [total, docs, statuses, sums] = await Promise.all([
+      projects.countDocuments(filter, { maxTimeMS: 10000 }),
+      docsPromise,
+      statusesPromise,
+      sumsPromise,
+    ]);
     const maps = sums.map((rows) => new Map(rows.map((row) => [row._id, { count: row.count, amount: Number(row.amount), amountWithoutTax: Number(row.amountWithoutTax) }])));
-    return NextResponse.json({ total, page, statuses: statuses.filter((value): value is string => typeof value === "string" && value.length > 0).sort(), projects: docs.map((p) => ({ id: String(p._id), name: p.name || "未命名项目", number: p.projectNumber ?? null, status: p.projectStatus || "未设置", bidStatus: p.bidStatus || "未设置", bidders: Array.isArray(p.bidders) ? p.bidders.filter((v: unknown) => typeof v === "string").join("、") : "", projectType: p.projectType || "", bidMethod: p.bidMethod || "", bidStartTime: p.bidStartTime || null, projectStart: p.projectStart || null, projectEnd: p.projectEnd || null, todo: p.todo || "", bidderCompanies: Array.isArray(p.bidderCompanies) ? p.bidderCompanies.map((c: { name?: string }) => c.name).filter(Boolean).join("、") : "", notes: p.notes || "", docFeeTotal: (p.bidderCompanies || []).reduce((total: number, company: { docFee?: number }) => total + Number(company.docFee || 0), 0), commissionTotal: (p.bidderCompanies || []).reduce((total: number, company: { commission?: number }) => total + Number(company.commission || 0), 0), depositTotal: (p.bidderCompanies || []).reduce((total: number, company: { deposit?: number }) => total + Number(company.deposit || 0), 0), winner: typeof p.winner === "string" ? p.winner : p.winner?.label || p.winner?.name || "", updatedAt: p.updatedAt || null, editor: p.lastEditedBy || "", ...(!financeDenied ? { received: maps[0].get(String(p._id)) || { count: 0, amount: 0, amountWithoutTax: 0 }, issued: maps[1].get(String(p._id)) || { count: 0, amount: 0, amountWithoutTax: 0 } } : {}) })) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ total, page, statuses, projects: docs.map((p) => ({ id: String(p._id), name: p.name || "未命名项目", number: p.projectNumber ?? null, status: p.projectStatus || "未设置", bidStatus: p.bidStatus || "未设置", bidders: Array.isArray(p.bidders) ? p.bidders.filter((v: unknown) => typeof v === "string").join("、") : "", projectType: p.projectType || "", bidMethod: p.bidMethod || "", bidStartTime: p.bidStartTime || null, projectStart: p.projectStart || null, projectEnd: p.projectEnd || null, todo: p.todo || "", bidderCompanies: Array.isArray(p.bidderCompanies) ? p.bidderCompanies.map((c: { name?: string }) => c.name).filter(Boolean).join("、") : "", notes: p.notes || "", docFeeTotal: (p.bidderCompanies || []).reduce((total: number, company: { docFee?: number }) => total + Number(company.docFee || 0), 0), commissionTotal: (p.bidderCompanies || []).reduce((total: number, company: { commission?: number }) => total + Number(company.commission || 0), 0), depositTotal: (p.bidderCompanies || []).reduce((total: number, company: { deposit?: number }) => total + Number(company.deposit || 0), 0), winner: typeof p.winner === "string" ? p.winner : p.winner?.label || p.winner?.name || "", updatedAt: p.updatedAt || null, editor: p.lastEditedBy || "", ...(!financeDenied ? { received: maps[0].get(String(p._id)) || { count: 0, amount: 0, amountWithoutTax: 0 }, issued: maps[1].get(String(p._id)) || { count: 0, amount: 0, amountWithoutTax: 0 } } : {}) })) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Project query failed:", error instanceof Error ? error.name : "unknown");
     return NextResponse.json({ error: "无法读取项目数据，请检查数据库连接和 SSH 隧道。" }, { status: 503 });
