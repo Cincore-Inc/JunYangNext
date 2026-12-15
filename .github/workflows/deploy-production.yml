@@ -78,6 +78,12 @@ jobs:
           test -n "$DEPLOY_USER"
           test -n "$DEPLOY_PATH"
           DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          NODE_IMAGE=$(sed -n 's/^ARG NODE_IMAGE=//p' Dockerfile)
+          if ! ssh -i ~/.ssh/id_deploy -p "$DEPLOY_PORT" -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n docker image inspect '$NODE_IMAGE' >/dev/null 2>&1"; then
+            docker pull "$NODE_IMAGE"
+            docker save "$NODE_IMAGE" | gzip > /tmp/junyang-node.tar.gz
+            scp -i ~/.ssh/id_deploy -P "$DEPLOY_PORT" -o BatchMode=yes /tmp/junyang-node.tar.gz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/junyang-node-$DEPLOY_REVISION.tar.gz"
+          fi
           git archive --format=tar "$DEPLOY_REVISION" | gzip > /tmp/junyang-deploy.tar.gz
           scp -i ~/.ssh/id_deploy -P "$DEPLOY_PORT" -o BatchMode=yes /tmp/junyang-deploy.tar.gz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/junyang-$DEPLOY_REVISION.tar.gz"
           ssh -i ~/.ssh/id_deploy -p "$DEPLOY_PORT" -o BatchMode=yes \
@@ -96,6 +102,10 @@ jobs:
           cd "$DEPLOY_PATH"
           compose=(sudo -n docker compose --project-directory "$DEPLOY_PATH" -f "$stage_dir/docker-compose.production.yml")
           node_image=$(sed -n 's/^ARG NODE_IMAGE=//p' "$stage_dir/Dockerfile")
+          if [ -f "/tmp/junyang-node-$DEPLOY_REVISION.tar.gz" ]; then
+            sudo -n docker load -i "/tmp/junyang-node-$DEPLOY_REVISION.tar.gz"
+            rm -f "/tmp/junyang-node-$DEPLOY_REVISION.tar.gz"
+          fi
           cached_image=$(sudo -n docker image inspect --format '{{.Id}}' "$node_image" 2>/dev/null || true)
           build_args=()
           if [ -n "$cached_image" ]; then
