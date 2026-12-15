@@ -112,7 +112,7 @@ jobs:
           build_args=()
           if [ -n "$cached_image" ]; then
             echo 'Using cached Node base image'
-            build_args=(--build-arg "NODE_IMAGE=$cached_image")
+            build_args=(--build-arg "NODE_IMAGE=junyang-node:${node_image##*sha256:}")
           fi
           for attempt in 1 2 3; do
             "${compose[@]}" build "${build_args[@]}" && break
