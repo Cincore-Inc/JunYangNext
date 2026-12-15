@@ -78,34 +78,39 @@ jobs:
           test -n "$DEPLOY_USER"
           test -n "$DEPLOY_PATH"
           DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          git archive --format=tar "$DEPLOY_REVISION" | gzip > /tmp/junyang-deploy.tar.gz
+          scp -i ~/.ssh/id_deploy -P "$DEPLOY_PORT" -o BatchMode=yes /tmp/junyang-deploy.tar.gz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/junyang-$DEPLOY_REVISION.tar.gz"
           ssh -i ~/.ssh/id_deploy -p "$DEPLOY_PORT" -o BatchMode=yes \
             "$DEPLOY_USER@$DEPLOY_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' DEPLOY_REVISION='$DEPLOY_REVISION' bash -s" <<'REMOTE'
           set -euo pipefail
-          test -d "$DEPLOY_PATH/.git"
+          test -f "$DEPLOY_PATH/.env.local"
           if ! sudo -n docker info >/dev/null 2>&1; then
             echo 'Deployment user needs passwordless sudo for /usr/bin/docker.' >&2
             exit 1
           fi
+          stage_dir=$(mktemp -d /tmp/junyang-deploy.XXXXXX)
+          trap 'rm -rf "$stage_dir" "/tmp/junyang-$DEPLOY_REVISION.tar.gz"' EXIT
+          tar -xzf "/tmp/junyang-$DEPLOY_REVISION.tar.gz" -C "$stage_dir"
+          ln -s "$DEPLOY_PATH/.env.local" "$stage_dir/.env.local"
           cd "$DEPLOY_PATH"
-          stage_start=$SECONDS
+          compose=(sudo -n docker compose --project-directory "$DEPLOY_PATH" -f "$stage_dir/docker-compose.production.yml")
+          node_image=$(sed -n 's/^ARG NODE_IMAGE=//p' "$stage_dir/Dockerfile")
+          cached_image=$(sudo -n docker image inspect --format '{{.Id}}' "$node_image" 2>/dev/null || true)
+          build_args=()
+          if [ -n "$cached_image" ]; then
+            echo 'Using cached Node base image'
+            build_args=(--build-arg "NODE_IMAGE=$cached_image")
+          fi
           for attempt in 1 2 3; do
-            timeout 45s git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 \
-              fetch --no-tags origin "$DEPLOY_REVISION" && break
+            "${compose[@]}" build "${build_args[@]}" && break
             test "$attempt" = 3 && exit 1
             sleep "$((attempt * 3))"
           done
-          git checkout --detach --force "$DEPLOY_REVISION"
-          echo "Source update: $((SECONDS - stage_start))s"
-          echo 'Building with the server Docker cache'
-          stage_start=$SECONDS
-          sudo -n docker compose -f docker-compose.production.yml build
-          echo "Image build: $((SECONDS - stage_start))s"
-          stage_start=$SECONDS
-          sudo -n docker compose -f docker-compose.production.yml up -d --no-build --force-recreate
+          "${compose[@]}" up -d --no-build --force-recreate
           sleep 2
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:8010/login >/dev/null
-          echo "Restart and health check: $((SECONDS - stage_start))s"
+          echo "Restart and health check passed"
           sudo -n docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
           REMOTE
 
